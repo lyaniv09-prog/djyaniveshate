@@ -90,8 +90,8 @@ const EFFECT_DESCS: Record<EffectKey, string> = {
   bold: "נוכחות חזקה קדימה — עם יבש ונקי או בלעדיו",
 };
 
-const CHUNK_SAMPLES = 97280;
-const STEP_SAMPLES = 81920;
+const CHUNK_SAMPLES = 64512;
+const STEP_SAMPLES = 49152;
 const SR = 44100;
 
 function isIOS(): boolean {
@@ -382,7 +382,7 @@ export function App() {
       setPhase("processing");
       totalRef.current = total;
       let next = 0;
-      let previewAt = doneCountRef.current + 8;
+      let previewAt = doneCountRef.current + 12;
       const worker = async () => {
         while (next < total) {
           if (runRef.current !== run) return;
@@ -413,7 +413,7 @@ export function App() {
               sourceRef.current !== "orig" || pendingStemPlayRef.current || waitingRef.current;
             const havePreview = !!playFileRef.current;
             if (listening || !havePreview) {
-              previewAt = done + 24;
+              previewAt = done + 36;
               void finalize(jobId, choiceRef.current, done);
               void api
                 .getPeaks({ jobId })
@@ -422,7 +422,7 @@ export function App() {
                 })
                 .catch(() => {});
             } else {
-              previewAt = done + 12;
+              previewAt = done + 18;
             }
           }
         }
@@ -528,7 +528,7 @@ export function App() {
   );
 
   const prepareRest = useCallback(async (jobId: string, total: number, run: number) => {
-    let from = Math.min(16, total);
+    let from = Math.min(24, total);
     preparedToRef.current = Math.max(preparedToRef.current, from);
     while (from < total) {
       if (runRef.current !== run) return;
@@ -701,7 +701,7 @@ export function App() {
             if (runRef.current === run) setPeaks(r.peaks);
           })
           .catch(() => {});
-        preparedToRef.current = Math.min(16, prepared.chunkCount);
+        preparedToRef.current = Math.min(24, prepared.chunkCount);
         await Promise.all([
           prepareRest(jobId, prepared.chunkCount, run),
           processAll(jobId, prepared.chunkCount, run),
@@ -760,7 +760,7 @@ export function App() {
           if (runRef.current === run) setPeaks(r.peaks);
         })
         .catch(() => {});
-      preparedToRef.current = Math.min(16, prepared.chunkCount);
+      preparedToRef.current = Math.min(24, prepared.chunkCount);
       await Promise.all([
         prepareRest(prepared.jobId, prepared.chunkCount, run),
         processAll(prepared.jobId, prepared.chunkCount, run),

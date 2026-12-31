@@ -217,7 +217,7 @@ function getSession() {
         intraOpNumThreads: 1,
         interOpNumThreads: 1,
         graphOptimizationLevel: "disabled", // lower peak RSS on Render Free
-        enableCpuMemArena: false,
+        enableCpuMemArena: true, // reuses activation buffers: lower peak + faster on Render Free
         enableMemPattern: false,
       });
       return { session, Tensor: ort.Tensor };
@@ -254,7 +254,7 @@ function bpmStarts(dur: number): number[] {
 }
 
 /* ---------------- Prepare (decode + BPM + chunk to disk) --------------- */
-const RANGE = 16; // smaller chunks: keep ~30s of audio prepared ahead
+const RANGE = 24; // smaller chunks: keep ~27s of audio prepared ahead
 interface Prepared {
   ok: boolean;
   unsupported: boolean;

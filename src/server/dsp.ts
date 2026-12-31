@@ -7,9 +7,9 @@ export const SR = 44100;
 export const N_FFT = 7680;
 export const HOP = 1024;
 export const DIM_F = 3072;
-export const DIM_T = 96; // Render Free 512MB: 256-frame inference peaked ~700MB RSS; 96 frames peaks ~390MB
-export const CHUNK_SAMPLES = HOP * (DIM_T - 1); // 97280 = 2.21s
-export const STEP_SAMPLES = HOP * 80; // 1.86s step, 0.35s crossfade
+export const DIM_T = 64; // Render Free 512MB: 256-frame inference peaked ~700MB RSS; 64 frames peaks ~310MB
+export const CHUNK_SAMPLES = HOP * (DIM_T - 1); // 64512 = 1.46s
+export const STEP_SAMPLES = HOP * 48; // 1.11s step, 0.35s crossfade
 export const COMPENSATE = 1.009;
 export const MAX_SECONDS = 480;
 
