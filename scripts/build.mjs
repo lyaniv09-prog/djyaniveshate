@@ -28,4 +28,15 @@ await build({
   external: ["onnxruntime-node", "mpg123-decoder", "@breezystack/lamejs"],
   logLevel: "info",
 });
+await build({
+  entryPoints: ["src/server/worker.ts"],
+  bundle: true,
+  minify: false,
+  format: "cjs",
+  platform: "node",
+  target: ["node20"],
+  outfile: "dist/worker.cjs",
+  external: ["onnxruntime-node"],
+  logLevel: "info",
+});
 console.log("build ok");

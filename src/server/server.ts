@@ -198,32 +198,45 @@ async function decodeMp3Slice(bytes: Uint8Array): Promise<{ L: Float32Array; R: 
   }
 }
 
-type OrtSession = {
-  inputNames: string[];
-  run: (feeds: Record<string, unknown>) => Promise<Record<string, { data: Float32Array }>>;
-};
-let sessionPromise: Promise<{ session: OrtSession; Tensor: new (t: string, d: Float32Array, dims: number[]) => unknown }> | null = null;
-function getSession() {
-  if (!sessionPromise) {
-    sessionPromise = (async () => {
-      const ort = (await import("onnxruntime-node")) as unknown as {
-        InferenceSession: { create: (b: Uint8Array, o: Record<string, unknown>) => Promise<OrtSession> };
-        Tensor: new (t: string, d: Float32Array, dims: number[]) => unknown;
-      };
-      const modelPath = process.env.MODEL_PATH || join(ROOT, "model", "kim-vocal-2.fp16.onnx");
-      const modelBytes = readFileSync(modelPath); // Buffer is a Uint8Array; avoid a 32MB copy
-      const session = await ort.InferenceSession.create(modelBytes, {
-        executionProviders: ["cpu"],
-        intraOpNumThreads: 1,
-        interOpNumThreads: 1,
-        graphOptimizationLevel: "disabled", // lower peak RSS on Render Free
-        enableCpuMemArena: true, // reuses activation buffers: lower peak + faster on Render Free
-        enableMemPattern: false,
-      });
-      return { session, Tensor: ort.Tensor };
-    })();
-  }
-  return sessionPromise;
+/* Inference runs in a low-priority child process so health checks
+   and uploads stay responsive on the 0.1-CPU free instance. */
+import { fork, type ChildProcess } from "node:child_process";
+let worker: ChildProcess | null = null;
+let workerSeq = 0;
+const workerPending = new Map<number, { resolve: (d: Float32Array) => void; reject: (e: Error) => void }>();
+function getWorker(): ChildProcess {
+  if (worker && !worker.killed && worker.connected) return worker;
+  worker = fork(join(__dirname, "worker.cjs"), [], {
+    serialization: "advanced",
+    execArgv: ["--max-old-space-size=64", "--expose-gc"],
+    env: { ...process.env, MALLOC_ARENA_MAX: "1", MALLOC_TRIM_THRESHOLD_: "65536" },
+  });
+  worker.on("message", (msg: { id: number; ok: boolean; data?: Float32Array; error?: string }) => {
+    const pending = workerPending.get(msg.id);
+    if (!pending) return;
+    workerPending.delete(msg.id);
+    if (msg.ok && msg.data) pending.resolve(msg.data);
+    else pending.reject(new Error(msg.error || "worker-failed"));
+  });
+  worker.on("exit", () => {
+    const err = new Error("worker-exited");
+    for (const pending of workerPending.values()) pending.reject(err);
+    workerPending.clear();
+    worker = null;
+  });
+  return worker;
+}
+function runInference(spec: Float32Array): Promise<Float32Array> {
+  const id = ++workerSeq;
+  return new Promise((resolve, reject) => {
+    workerPending.set(id, { resolve, reject });
+    getWorker().send({ id, spec }, (err) => {
+      if (err) {
+        workerPending.delete(id);
+        reject(err);
+      }
+    });
+  });
 }
 
 /* ---------------- BPM resolution (same rules as the Space) ------------- */
@@ -572,12 +585,8 @@ const actions: Record<string, (args: Args) => Promise<unknown>> = {
         const silent = new Float32Array(CHUNK_SAMPLES);
         writeChunk(job, "vocal", idx, silent, silent);
       } else {
-        const { session, Tensor } = await getSession();
         const spec = stftChunk(mix.L, mix.R);
-        const tensor = new Tensor("float32", spec, [1, 4, DIM_F, DIM_T]);
-        const inputName = session.inputNames[0] as string;
-        const output = await session.run({ [inputName]: tensor });
-        const vocalSpec = (Object.values(output)[0] as { data: Float32Array }).data;
+        const vocalSpec = await runInference(spec);
         const vocal = istftChunk(vocalSpec, CHUNK_SAMPLES);
         writeChunk(job, "vocal", idx, vocal.L, vocal.R);
       }
