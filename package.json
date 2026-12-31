@@ -17,7 +17,7 @@
   "private": true,
   "scripts": {
     "build": "node scripts/build.mjs && node scripts/download-model.mjs",
-    "start": "MALLOC_ARENA_MAX=2 node --max-old-space-size=192 --expose-gc dist/server.cjs"
+    "start": "MALLOC_ARENA_MAX=1 MALLOC_TRIM_THRESHOLD_=65536 node --max-old-space-size=128 --expose-gc dist/server.cjs"
   },
   "version": "1.0.0"
 }

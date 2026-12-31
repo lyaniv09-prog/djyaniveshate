@@ -211,12 +211,12 @@ function getSession() {
         Tensor: new (t: string, d: Float32Array, dims: number[]) => unknown;
       };
       const modelPath = process.env.MODEL_PATH || join(ROOT, "model", "kim-vocal-2.fp16.onnx");
-      const modelBytes = new Uint8Array(readFileSync(modelPath));
+      const modelBytes = readFileSync(modelPath); // Buffer is a Uint8Array; avoid a 32MB copy
       const session = await ort.InferenceSession.create(modelBytes, {
         executionProviders: ["cpu"],
         intraOpNumThreads: 1,
         interOpNumThreads: 1,
-        graphOptimizationLevel: "all",
+        graphOptimizationLevel: "disabled", // lower peak RSS on Render Free
         enableCpuMemArena: false,
         enableMemPattern: false,
       });
@@ -254,7 +254,7 @@ function bpmStarts(dur: number): number[] {
 }
 
 /* ---------------- Prepare (decode + BPM + chunk to disk) --------------- */
-const RANGE = 6;
+const RANGE = 16; // smaller chunks: keep ~30s of audio prepared ahead
 interface Prepared {
   ok: boolean;
   unsupported: boolean;
@@ -628,11 +628,12 @@ const actions: Record<string, (args: Args) => Promise<unknown>> = {
         L = effected.L; R = effected.R;
       } else {
         const mix = overlapAddDisk(job, "mix", contiguous, totalSamples);
-        const instL = new Float32Array(totalSamples);
-        const instR = new Float32Array(totalSamples);
+        // in-place: instrumental reuses the mix buffers (512MB cap)
+        const instL = mix.L;
+        const instR = mix.R;
         for (let i = 0; i < totalSamples; i++) {
-          instL[i] = (mix.L[i] as number) - (vocal.L[i] as number);
-          instR[i] = (mix.R[i] as number) - (vocal.R[i] as number);
+          instL[i] = (instL[i] as number) - (vocal.L[i] as number);
+          instR[i] = (instR[i] as number) - (vocal.R[i] as number);
         }
         if (stem === "instrumental") { L = instL; R = instR; }
         else { const beat = shapeBeat(instL, instR); L = beat.L; R = beat.R; }
@@ -655,6 +656,7 @@ const actions: Record<string, (args: Args) => Promise<unknown>> = {
         peaks.push(Math.round(Math.min(1, p) * 1000) / 1000);
       }
       const rms = totalSamples > 0 ? Math.sqrt(sumSq / (2 * totalSamples)) : 0;
+      gc(); // drop vocal/mix buffers before encode (512MB cap)
       const mp3 = await encodeMp3_320(L, R);
       const tuningKey = tuning
         ? `t${tuning.strength}-${tuning.clean}-${tuning.basscut}-${tuning.presence}-${tuning.width}-${tuning.normalize ? 1 : 0}`
