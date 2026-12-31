@@ -226,6 +226,45 @@ function getWorker(): ChildProcess {
   });
   return worker;
 }
+function releaseWorker(): Promise<void> {
+  const w = worker;
+  worker = null;
+  if (!w || w.killed) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => resolve();
+    w.once("exit", done);
+    w.kill("SIGTERM");
+    setTimeout(() => { try { w.kill("SIGKILL"); } catch { /* gone */ } resolve(); }, 5000).unref();
+  });
+}
+interface FinalizeResult {
+  file: string; seconds: number; partial: boolean;
+  peak: number; rms: number; sizeBytes: number; peaks: number[];
+}
+function runFinalize(msg: Record<string, unknown>): Promise<FinalizeResult> {
+  return new Promise((resolve, reject) => {
+    const child = fork(join(__dirname, "worker.cjs"), [], {
+      serialization: "advanced",
+      execArgv: ["--max-old-space-size=128", "--expose-gc"],
+      env: { ...process.env, MALLOC_ARENA_MAX: "1", MALLOC_TRIM_THRESHOLD_: "65536" },
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error("finalize-timeout"));
+    }, 30 * 60 * 1000);
+    child.on("message", (m: { ok: boolean; result?: FinalizeResult; error?: string }) => {
+      clearTimeout(timer);
+      child.kill("SIGTERM");
+      if (m.ok && m.result) resolve(m.result);
+      else reject(new Error(m.error || "finalize-failed"));
+    });
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`finalize-worker-exited-${code}`));
+    });
+    child.send({ type: "finalize", id: 1, ...msg });
+  });
+}
 function runInference(spec: Float32Array): Promise<Float32Array> {
   const id = ++workerSeq;
   return new Promise((resolve, reject) => {
@@ -610,74 +649,14 @@ const actions: Record<string, (args: Args) => Promise<unknown>> = {
       const totalSamples = partial
         ? Math.min(job.samples, (contiguous - 1) * STEP_SAMPLES + CHUNK_SAMPLES)
         : job.samples;
-      const vocal = overlapAddDisk(job, "vocal", contiguous, totalSamples);
-      let L: Float32Array, R: Float32Array;
-      if (stem === "acapella") {
-        const mix = overlapAddDisk(job, "mix", contiguous, totalSamples);
-        const cleaned = studioClean(vocal.L, vocal.R, mix.L, mix.R);
-        let rawPeak = 0, cleanPeak = 0;
-        for (let i = 0; i < totalSamples; i++) {
-          rawPeak = Math.max(rawPeak, Math.abs(vocal.L[i] as number), Math.abs(vocal.R[i] as number));
-          cleanPeak = Math.max(cleanPeak, Math.abs(cleaned.L[i] as number), Math.abs(cleaned.R[i] as number));
-        }
-        if (cleanPeak > 0.01 && rawPeak > cleanPeak) {
-          const gain = Math.min(1.26, rawPeak / cleanPeak);
-          for (let i = 0; i < totalSamples; i++) {
-            cleaned.L[i] = (cleaned.L[i] as number) * gain;
-            cleaned.R[i] = (cleaned.R[i] as number) * gain;
-          }
-        }
-        const t = tuning ?? { ...DRY_TUNING, normalize: false };
-        const isDry =
-          t.strength === 0 && t.clean === 0 && t.basscut === 0 &&
-          t.presence === 0 && t.width === 60 && !t.normalize;
-        const effected = isDry && effect !== "dry"
-          ? applyEffect(cleaned.L, cleaned.R, effect)
-          : applyTuning(cleaned.L, cleaned.R, t);
-        L = effected.L; R = effected.R;
-      } else {
-        const mix = overlapAddDisk(job, "mix", contiguous, totalSamples);
-        // in-place: instrumental reuses the mix buffers (512MB cap)
-        const instL = mix.L;
-        const instR = mix.R;
-        for (let i = 0; i < totalSamples; i++) {
-          instL[i] = (instL[i] as number) - (vocal.L[i] as number);
-          instR[i] = (instR[i] as number) - (vocal.R[i] as number);
-        }
-        if (stem === "instrumental") { L = instL; R = instR; }
-        else { const beat = shapeBeat(instL, instR); L = beat.L; R = beat.R; }
-      }
-      peakNormalize(L, R);
-      let peak = 0, sumSq = 0;
-      const peaks: number[] = [];
-      const per = Math.max(1, Math.floor(totalSamples / 240));
-      for (let b = 0; b < 240; b++) {
-        let p = 0;
-        const start = b * per;
-        const end = Math.min(totalSamples, start + per);
-        for (let i = start; i < end; i++) {
-          const a = Math.abs(L[i] as number), c = Math.abs(R[i] as number);
-          if (a > p) p = a;
-          if (c > p) p = c;
-          sumSq += (L[i] as number) ** 2 + (R[i] as number) ** 2;
-        }
-        if (p > peak) peak = p;
-        peaks.push(Math.round(Math.min(1, p) * 1000) / 1000);
-      }
-      const rms = totalSamples > 0 ? Math.sqrt(sumSq / (2 * totalSamples)) : 0;
-      gc(); // drop vocal/mix buffers before encode (512MB cap)
-      const mp3 = await encodeMp3_320(L, R);
-      const tuningKey = tuning
-        ? `t${tuning.strength}-${tuning.clean}-${tuning.basscut}-${tuning.presence}-${tuning.width}-${tuning.normalize ? 1 : 0}`
-        : effect;
-      const file = `${stem}${stem === "acapella" ? "-studio" : ""}-${tuningKey}-${contiguous}.mp3`;
-      writeFileSync(join(job.dir, file), mp3);
+      // Free the inference worker (model + arena ~330MB) before a
+      // large finalize so peak memory stays under the 512MB cap.
+      if (totalSamples > SR * 45) await releaseWorker();
+      const result = await runFinalize({
+        dir: job.dir, stem, effect, tuning, contiguous, totalSamples, partial,
+      });
       gc();
-      return {
-        url: `/stems/${job.id}/${file}`,
-        seconds: Math.round(totalSamples / SR),
-        partial, peak, rms, sizeBytes: mp3.length, peaks,
-      };
+      return { url: `/stems/${job.id}/${result.file}`, ...result, file: undefined };
     });
   },
 
