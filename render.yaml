@@ -1,0 +1,19 @@
+# Render Blueprint — DJ YANIV ESHATE vocal remover, Free plan.
+# In Render: New -> Blueprint -> pick the GitHub repo with this file.
+services:
+  - type: web
+    name: djyaniveshate
+    runtime: docker
+    plan: free
+    region: frankfurt
+    branch: main
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MAX_SONG_SECONDS
+        value: "360"
+      - key: MAX_UPLOAD_MB
+        value: "60"

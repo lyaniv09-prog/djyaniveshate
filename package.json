@@ -1,0 +1,23 @@
+{
+  "dependencies": {
+    "@breezystack/lamejs": "1.2.7",
+    "mpg123-decoder": "1.0.3",
+    "onnxruntime-node": "1.17.3"
+  },
+  "description": "DJ YANIV ESHATE \u2014 VOCAL REMOVER (Render deployment)",
+  "devDependencies": {
+    "esbuild": "0.25.5",
+    "react": "19.2.5",
+    "react-dom": "19.2.5"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "djyaniveshate",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs && node scripts/download-model.mjs",
+    "start": "MALLOC_ARENA_MAX=2 node --max-old-space-size=192 --expose-gc dist/server.cjs"
+  },
+  "version": "1.0.0"
+}
